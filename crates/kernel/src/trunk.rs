@@ -6,6 +6,7 @@
 //! side of this pipe; the kernel keeps capability ids and routing.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +16,7 @@ use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot};
 
-use loader::{Limits, PluginSpec};
+use loader::{Config, Limits, PluginSpec};
 use logger as log;
 use protocol::{self, Incoming, RpcError, codes, failure, method, notify, request, success};
 
@@ -45,6 +46,7 @@ pub(crate) struct Inner {
     next_stream: AtomicU64,
     shutting: AtomicBool,
     code: AtomicI32,
+    config_path: String,
 }
 
 pub(crate) type Trunk = Arc<Inner>;
@@ -95,6 +97,15 @@ impl Inner {
         if let Some(child) = self.child.lock().unwrap().as_mut() {
             let _ = child.start_kill();
         }
+    }
+
+    /// A config edit can be half-written; refuse to hand the Runtime a file
+    /// that does not parse, leaving the running set in place.
+    async fn apply_reload(&self) -> Result<Value, RpcError> {
+        let env = |name: &str| std::env::var(name).ok();
+        Config::load(Path::new(&self.config_path), &env)
+            .map_err(|error| RpcError::new(codes::INVALID_CONFIG, format!("reload rejected: {error}")))?;
+        self.call("reload", json!({})).await
     }
 
     async fn call(&self, name: &str, params: Value) -> Result<Value, RpcError> {
@@ -179,6 +190,16 @@ impl Inner {
             "invoke" => self.invoke(id.clone(), params).await,
             "restart" => match self.call("restart", params).await {
                 Ok(value) => success(id, value),
+                Err(error) => failure(id, &error),
+            },
+            "reload" => match self.apply_reload().await {
+                Ok(value) => {
+                    self.publish(
+                        "kernel.config.reloaded",
+                        json!({ "path": self.config_path }),
+                    );
+                    success(id, value)
+                }
                 Err(error) => failure(id, &error),
             },
             "shutdown" => {
@@ -433,6 +454,7 @@ pub(crate) async fn boot(
     mut spec: PluginSpec,
     limits: Limits,
     out: mpsc::Sender<Value>,
+    config_path: String,
 ) -> Result<Trunk, String> {
     spec.id = protocol::RUNTIME.to_string();
     let (started, frames) = process::spawn(protocol::RUNTIME, &spec, &limits).map_err(|error| {
@@ -461,6 +483,7 @@ pub(crate) async fn boot(
         next_stream: AtomicU64::new(0),
         shutting: AtomicBool::new(false),
         code: AtomicI32::new(0),
+        config_path,
     });
     tokio::spawn(read_runtime(inner.clone(), frames));
     tokio::spawn(watch_exit(inner.clone()));
@@ -569,7 +592,7 @@ pub async fn run(mut spec: PluginSpec, limits: Limits, config_path: &str) -> i32
         .insert("BLMOADLL_CONFIG".to_string(), config_path.to_string());
     let (out, queue) = mpsc::channel::<Value>(OUT_QUEUE);
     let writer = tokio::spawn(write_frames(queue));
-    let trunk = match boot(spec, limits, out).await {
+    let trunk = match boot(spec, limits, out, config_path.to_string()).await {
         Ok(trunk) => trunk,
         Err(message) => {
             log::error("kernel", &message);
@@ -579,6 +602,36 @@ pub async fn run(mut spec: PluginSpec, limits: Limits, config_path: &str) -> i32
     };
     log::info("kernel", "runtime ready");
     tokio::spawn(read_front_end(trunk.clone()));
+    let watcher = trunk.clone();
+    let watched_path = PathBuf::from(config_path);
+    let mut last = Config::fingerprint(&watched_path);
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_millis(1000));
+        loop {
+            ticker.tick().await;
+            if watcher.shutting.load(Ordering::SeqCst) {
+                return;
+            }
+            let hash = Config::fingerprint(&watched_path);
+            if hash == last {
+                continue;
+            }
+            last = hash;
+            match watcher.apply_reload().await {
+                Ok(_) => {
+                    watcher.publish(
+                        "kernel.config.reloaded",
+                        json!({ "path": watcher.config_path }),
+                    );
+                    log::info("kernel", "reload applied");
+                }
+                Err(error) => log::error(
+                    "kernel",
+                    &format!("{}; keeping the running config", error.message),
+                ),
+            }
+        }
+    });
 
     trunk.exited.notified().await;
     let expected = trunk.shutting.load(Ordering::SeqCst);

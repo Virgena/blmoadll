@@ -24,7 +24,7 @@
 //!     blmoadll-fixture --runtime --plugins a:demo.one,b:demo.two [options]
 //!
 //! Options: `--quarantined <id>`, `--failed`, `--bad-version`, `--no-register`,
-//! `--exit-after-ready`, `--chunks <n>`.
+//! `--exit-after-ready`, `--fail-reload`, `--chunks <n>`.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -134,6 +134,7 @@ struct RuntimeArgs {
     bad_version: bool,
     no_register: bool,
     exit_after_ready: bool,
+    fail_reload: bool,
     chunks: usize,
 }
 
@@ -160,6 +161,7 @@ fn parse_runtime(rest: Vec<String>) -> RuntimeArgs {
             "--bad-version" => args.bad_version = true,
             "--no-register" => args.no_register = true,
             "--exit-after-ready" => args.exit_after_ready = true,
+            "--fail-reload" => args.fail_reload = true,
             "--chunks" => args.chunks = it.next().and_then(|n| n.parse().ok()).unwrap_or(1),
             _ => {}
         }
@@ -605,6 +607,14 @@ async fn run_runtime(args: RuntimeArgs) -> ExitCode {
                                     json!({ "plugin": plugin }),
                                 );
                                 send(&mut out, &proto::failure(id, &error)).await;
+                            }
+                        }
+                        "reload" => {
+                            if args.fail_reload {
+                                let error = proto::RpcError::new(-32603, "the runtime refused the reload");
+                                send(&mut out, &proto::failure(id, &error)).await;
+                            } else {
+                                send(&mut out, &proto::success(id, json!({ "applied": true }))).await;
                             }
                         }
                         "shutdown" => {

@@ -297,6 +297,10 @@ async fn answer(
                 Err(error) => failure(id, &error),
             }
         }
+        "reload" => match kernel.reload_now().await {
+            Ok(()) => success(id, json!({})),
+            Err(error) => failure(id, &error),
+        },
         "shutdown" => {
             // The only two reasons a host can honestly give: the user quit, or the
             // host itself is going away. `reload` and `check` are the kernel's own

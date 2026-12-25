@@ -190,7 +190,7 @@ pub struct Kernel {
     stopping: AtomicBool,
     /// Set by SIGHUP: reload once even though the bytes on disk are unchanged.
     force_reload: AtomicBool,
-    restart_lock: tokio::sync::Mutex<()>,
+    reload_lock: tokio::sync::Mutex<()>,
     path: PathBuf,
 }
 

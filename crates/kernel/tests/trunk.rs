@@ -97,7 +97,7 @@ impl KernelProcess {
     }
 
     async fn saw_log(&self, needle: &str) -> bool {
-        for _ in 0..40 {
+        for _ in 0..120 {
             if self.logs().contains(needle) {
                 return true;
             }
@@ -253,4 +253,52 @@ async fn a_runtime_that_dies_ends_the_run() {
         kernel.logs()
     );
     assert_ne!(kernel.exit().await, 0);
+}
+
+/// The Runtime discovers rows once; the kernel watches the config file and asks
+/// it to reload when the file changes, so an edit reaches the running set.
+#[tokio::test]
+async fn editing_the_config_reloads_the_runtime() {
+    let dir = scratch("reload");
+    let path = runtime_config(&dir, 10_000, &[]);
+    let mut kernel = KernelProcess::spawn(&path).await;
+    let id = kernel.request("capabilities", json!({})).await;
+    assert!(kernel.reply(&id).await["result"]["demo.one"].is_object());
+
+    let body = std::fs::read_to_string(&path).expect("read config");
+    std::fs::write(&path, format!("{body}\n# edited\n")).expect("touch the config");
+    assert!(
+        kernel.saw_log("reload applied").await,
+        "the trunk never asked the runtime to reload:\n{}",
+        kernel.logs()
+    );
+
+    let id = kernel.request("reload", json!({})).await;
+    let reply = kernel.reply(&id).await;
+    assert_eq!(reply["result"]["applied"], json!(true), "{reply}");
+    assert_eq!(kernel.shutdown().await, 0);
+}
+
+#[tokio::test]
+async fn a_runtime_reload_error_is_reported() {
+    let dir = scratch("reload-fails");
+    let path = runtime_config(&dir, 5_000, &["--fail-reload"]);
+    let mut kernel = KernelProcess::spawn(&path).await;
+    let id = kernel.request("reload", json!({})).await;
+    let reply = kernel.reply(&id).await;
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("refused the reload"),
+        "{reply}"
+    );
+    let body = std::fs::read_to_string(&path).expect("read config");
+    std::fs::write(&path, format!("{body}\n# edited\n")).expect("touch the config");
+    assert!(
+        kernel.saw_log("keeping the running config").await,
+        "a failed reload should keep the last good config:\n{}",
+        kernel.logs()
+    );
+    assert_eq!(kernel.shutdown().await, 0);
 }

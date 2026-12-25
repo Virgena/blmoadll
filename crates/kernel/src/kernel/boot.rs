@@ -379,7 +379,7 @@ impl Kernel {
             })),
             stopping: AtomicBool::new(false),
             force_reload: AtomicBool::new(false),
-            restart_lock: tokio::sync::Mutex::new(()),
+            reload_lock: tokio::sync::Mutex::new(()),
             path,
         }
     }

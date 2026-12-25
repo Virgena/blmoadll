@@ -39,20 +39,19 @@ impl Kernel {
             // Advance the hash before trying: a config that fails stays failed
             // until the file actually changes again, instead of retrying forever.
             last = hash;
-            self.clone().reload().await;
+            let _ = self.clone().reload().await;
         }
     }
 
-    pub(super) async fn reload(self: Arc<Self>) {
+    pub(super) async fn reload(self: Arc<Self>) -> Result<(), RpcError> {
+        let _guard = self.reload_lock.lock().await;
         let env = |name: &str| std::env::var(name).ok();
         let fresh = match Config::load(&self.path, &env) {
             Ok(config) => config,
             Err(error) => {
-                log::error(
-                    "kernel",
-                    &format!("reload rejected: {error}; keeping the running config"),
-                );
-                return;
+                let message = format!("reload rejected: {error}; keeping the running config");
+                log::error("kernel", &message);
+                return Err(RpcError::new(codes::INVALID_CONFIG, message));
             }
         };
 
@@ -86,14 +85,12 @@ impl Kernel {
             };
             let outcome = graph::validate(&declarations, &fresh.capability, &fresh.disabled);
             if !outcome.errors.is_empty() {
-                log::error(
-                    "kernel",
-                    &format!(
-                        "reload rejected: {}; keeping the running config",
-                        outcome.errors[0].message
-                    ),
+                let message = format!(
+                    "reload rejected: {}; keeping the running config",
+                    outcome.errors[0].message
                 );
-                return;
+                log::error("kernel", &message);
+                return Err(RpcError::new(codes::INVALID_CONFIG, message));
             }
             let table = Arc::new(outcome.table.clone());
             {
@@ -121,7 +118,7 @@ impl Kernel {
                 "kernel",
                 "reloaded the routing table only; no process was restarted",
             );
-            return;
+            return Ok(());
         }
 
         log::info(
@@ -135,31 +132,31 @@ impl Kernel {
         );
 
         let new_ids: Vec<String> = added.iter().chain(changed.iter()).cloned().collect();
+        let mut stopped: Vec<String> = Vec::new();
         for id in &changed {
             if let Err(error) = self.stop_plugin(id, proto::trigger::CONFIG).await {
-                log::error(
-                    "kernel",
-                    &format!(
-                        "reload rejected: {}; keeping the running config",
-                        error.message
-                    ),
+                let message = format!(
+                    "reload rejected: {}; keeping the running config",
+                    error.message
                 );
-                return;
+                log::error("kernel", &message);
+                self.restore_after_rejected_reload(&stopped, &old).await;
+                return Err(RpcError::new(error.code, message));
             }
+            stopped.push(id.clone());
         }
         if let Err(error) = self
             .clone()
             .bring_up(&new_ids, &fresh, &removed, proto::trigger::CONFIG)
             .await
         {
-            log::error(
-                "kernel",
-                &format!(
-                    "reload rejected: {}; keeping the running config",
-                    error.message
-                ),
+            let message = format!(
+                "reload rejected: {}; keeping the running config",
+                error.message
             );
-            return;
+            log::error("kernel", &message);
+            self.restore_after_rejected_reload(&stopped, &old).await;
+            return Err(RpcError::new(error.code, message));
         }
         self.publish_event(
             "kernel.config.reloaded",
@@ -175,6 +172,39 @@ impl Kernel {
             let kernel = self.clone();
             let removed = removed.clone();
             tokio::spawn(async move { kernel.retire(removed).await });
+        }
+        Ok(())
+    }
+
+    /// A rejected reload already stopped the changed rows it was replacing. Put
+    /// the previous config's instances back so "keeping the running config" is
+    /// true for the changed rows too, not only for the ones it never touched.
+    async fn restore_after_rejected_reload(self: &Arc<Self>, stopped: &[String], old: &Config) {
+        if stopped.is_empty() {
+            return;
+        }
+        match self
+            .clone()
+            .bring_up(stopped, old, &[], proto::trigger::CONFIG)
+            .await
+        {
+            Ok(()) => {
+                self.clone()
+                    .settle(old, &[], proto::trigger::CONFIG)
+                    .await;
+                log::info(
+                    "kernel",
+                    &format!("reload rolled back: restored {}", stopped.join(", ")),
+                );
+            }
+            Err(error) => log::error(
+                "kernel",
+                &format!(
+                    "reload rollback failed: {}; {} stays unavailable",
+                    error.message,
+                    stopped.join(", ")
+                ),
+            ),
         }
     }
 
@@ -586,7 +616,7 @@ impl Kernel {
         id: &str,
         trigger: &'static str,
     ) -> Result<(), RpcError> {
-        let _guard = self.restart_lock.lock().await;
+        let _guard = self.reload_lock.lock().await;
         let fresh = self.state.lock().unwrap().config.clone();
         if !fresh.plugins.contains_key(id) {
             return Err(RpcError::new(

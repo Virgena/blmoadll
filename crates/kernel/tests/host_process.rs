@@ -706,6 +706,87 @@ args = ["--provides", "demo.more"]
     assert_eq!(kernel.shutdown().await, 0);
 }
 
+/// A config edit whose replacement cannot start is rejected as one transaction:
+/// the changed row is restored from the previous config, so its capability keeps
+/// serving instead of vanishing while the log claims the running config was kept.
+#[tokio::test]
+async fn a_rejected_reload_restores_the_changed_plugin() {
+    let dir = scratch("reload-rollback");
+    let path = dir.join("blmoadll.toml");
+    let body = |command: &str| {
+        format!(
+            r#"
+[plugins.provider]
+command = '{command}'
+args = ["--provides", "demo.text"]
+"#
+        )
+    };
+    std::fs::write(&path, body(FIXTURE)).expect("write the config");
+
+    let mut kernel = HostProcess::spawn(&path).await;
+    let id = kernel.request("capabilities", json!({})).await;
+    assert_eq!(kernel.reply(&id).await["result"]["demo.text"]["plugin"], json!("provider"));
+
+    std::fs::write(&path, body("definitely-missing-binary")).expect("break the row");
+    assert!(
+        wait_for_log(&kernel, "reload rolled back: restored provider").await,
+        "the rejected reload did not restore the plugin:\n{}",
+        kernel.logs()
+    );
+
+    let id = kernel
+        .request(
+            "invoke",
+            json!({"capability": "demo.text", "method": "echo", "params": {"hi": 9}}),
+        )
+        .await;
+    let reply = kernel.reply(&id).await;
+    assert_eq!(reply["result"]["got"]["hi"], json!(9), "{reply}");
+    assert_eq!(kernel.shutdown().await, 0);
+}
+
+/// A host can ask for the config to be re-read at once, and a config that does
+/// not parse comes back as an error instead of an applied reload.
+#[tokio::test]
+async fn a_host_reload_reports_whether_the_config_applied() {
+    let dir = scratch("host-reload");
+    let path = config(&dir, &one_provider("demo.text", ""));
+    let mut kernel = HostProcess::spawn(&path).await;
+    let id = kernel.request("capabilities", json!({})).await;
+    assert!(kernel.reply(&id).await["result"]["demo.text"].is_object());
+
+    std::fs::write(&path, "[plugins.").expect("write broken TOML");
+    let id = kernel.request("reload", json!({})).await;
+    let reply = kernel.reply(&id).await;
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("reload rejected"),
+        "{reply}"
+    );
+
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n[plugins.extra]\ncommand = '{FIXTURE}'\nargs = [\"--provides\", \"demo.more\"]\n",
+            one_provider("demo.text", "")
+        ),
+    )
+    .expect("write a valid config");
+    let id = kernel.request("reload", json!({})).await;
+    assert_eq!(kernel.reply(&id).await["result"], json!({}));
+    let id = kernel
+        .request(
+            "invoke",
+            json!({"capability": "demo.more", "method": "echo", "params": {"hi": 4}}),
+        )
+        .await;
+    assert_eq!(kernel.reply(&id).await["result"]["got"]["hi"], json!(4));
+    assert_eq!(kernel.shutdown().await, 0);
+}
+
 /// A `disabled` row is configured but not started: no process, no capability,
 /// no `started`. Flipping it back on is an ordinary config change the reloader
 /// picks up, and it announces itself with a `config` trigger.

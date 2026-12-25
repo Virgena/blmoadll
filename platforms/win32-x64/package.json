@@ -1,10 +1,10 @@
 {
   "name": "@virgena/blmoadll-win32-x64",
-  "version": "0.2.0-dev.1",
+  "version": "0.2.0-dev.3",
   "description": "Windows x64 binaries for @virgena/blmoadll.",
   "os": [
     "win32"
-  ],
+  ],  
   "cpu": [
     "x64"
   ],

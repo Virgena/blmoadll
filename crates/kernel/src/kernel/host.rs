@@ -230,6 +230,12 @@ impl Kernel {
         self.clone().restart_plugin(plugin, trigger).await
     }
 
+    /// Re-reads the config file and applies added, changed and removed rows,
+    /// rolling back a rejected change instead of leaving the old row stopped.
+    pub async fn reload_now(self: &Arc<Self>) -> Result<(), RpcError> {
+        self.clone().reload().await
+    }
+
     /// The embedder gives up one of its own streams or calls. The params are the
     /// wire shape (7.6): `{stream_id}` or `{request_id}`. Cancellation is
     /// cooperative and silent - the kernel stops forwarding and tells the

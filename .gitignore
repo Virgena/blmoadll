@@ -2,3 +2,4 @@ target/
 /bin/
 platforms/*/bin/
 artifacts/
+node_modules/

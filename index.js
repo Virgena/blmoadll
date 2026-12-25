@@ -8,22 +8,23 @@ const require = createRequire(import.meta.url);
 const exe = process.platform === "win32" ? ".exe" : "";
 
 function platformBin() {
-  if (process.platform !== "win32" || process.arch !== "x64") return null;
-  try {
-    const manifest = require.resolve("@virgena/blmoadll-win32-x64/package.json");
-    return join(dirname(manifest), "bin");
-  } catch {
-    return null;
-  }
+    if (process.platform !== "win32" || process.arch !== "x64") return null;
+    try {
+        const manifest =
+            require.resolve("@virgena/blmoadll-win32-x64/package.json");
+        return join(dirname(manifest), "bin");
+    } catch {
+        return null;
+    }
 }
 
 function installed(name) {
-  const local = join(here, "bin", name + exe);
-  if (existsSync(local)) return local;
-  const platform = platformBin();
-  if (platform === null) return null;
-  const bundled = join(platform, name + exe);
-  return existsSync(bundled) ? bundled : null;
+    const local = join(here, "bin", name + exe);
+    if (existsSync(local)) return local;
+    const platform = platformBin();
+    if (platform === null) return null;
+    const bundled = join(platform, name + exe);
+    return existsSync(bundled) ? bundled : null;
 }
 
 /** Absolute path of the kernel (the blmoadll host); null when it is not installed. */
@@ -34,8 +35,10 @@ export const fixture = installed("blmoadll-fixture");
 
 /** The kernel path, or a throw when it is not installed: friendlier than an ENOENT out of spawn. */
 export function requireKernel() {
-  if (kernel === null) {
-    throw new Error(`@virgena/blmoadll: No binaries yet; runs on Node "${join(here, "install.js")}"`);
-  }
-  return kernel;
+    if (kernel === null) {
+        throw new Error(
+            `@virgena/blmoadll: No binaries yet; runs on Node "${join(here, "install.js")}"`,
+        );
+    }
+    return kernel;
 }

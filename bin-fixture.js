@@ -5,8 +5,8 @@ import { spawnSync } from "node:child_process";
 import { fixture } from "./index.js";
 
 if (fixture === null) {
-  console.error("@virgena/blmoadll: Without blmoadll-fixture, build using `cargo build -p kernel --features fixture`.");
-  process.exit(1);
+    console.error("@virgena/blmoadll: Without blmoadll-fixture, build using `cargo build -p kernel --features fixture`.");
+    process.exit(1);
 }
 const run = spawnSync(fixture, process.argv.slice(2), { stdio: "inherit", windowsHide: true });
 process.exit(run.status ?? 1);
